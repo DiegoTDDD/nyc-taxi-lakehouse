@@ -1,6 +1,6 @@
 # 0001. Delta Lake files queried with DuckDB, not Spark
 
-**Status:** Accepted
+**Status:** Accepted. The row counts below are from the first version, six months of data; since [ADR 0007](0007-seasonal-control.md) the lakehouse holds twelve months (42.1 million Bronze rows, 36.0 million in Silver) and the reasoning still holds.
 
 ## Context
 Six months of NYC Yellow Taxi data is 22.3 million rows, about 360 MB of Parquet. The project must run on a laptop and on free CI runners. It also needs a table format that handles the schema change in the 2025 files (the new `cbd_congestion_fee` column).

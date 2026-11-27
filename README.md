@@ -23,12 +23,12 @@ Comparing Oct-Dec 2024 with Jan-Mar 2025 is not enough: taxi use changes every w
 
 | Metric | 2024-25, with the fee | 2023-24, no fee | Attributable to the fee |
 |---|---|---|---|
-| Trips per day | −8.8% | −8.4% | **−0.4 points** |
-| Average fare | −10.1% | −7.8% | **−2.2 points** |
-| Average trip duration | −15.2% | −11.6% | **−3.6 points** |
-| Average distance | −4.3% | −4.3% | 0 |
+| Trips per day | −8.75% | −8.39% | **−0.36 points** |
+| Average fare | −10.07% | −7.82% | **−2.25 points** |
+| Average trip duration | −15.20% | −11.60% | **−3.60 points** |
+| Average distance | −4.30% | −4.28% | −0.02 points (none) |
 
-The raw before/after shows Manhattan trips down 10.7% (8,606,669 → 7,682,916), but trips per day fell almost as much over the same months a year earlier. **Almost all of the drop in trips is winter.** The fee's own mark is on the trips that remained: they got about 3.6 points shorter in time and 2.2 points cheaper than winter alone explains, while distance did not change. That pattern fits less congestion (same distance, less time). The estimate assumes winter would have changed taxi use the same way in both years.
+The raw before/after shows Manhattan trips down 10.7% (8,606,669 → 7,682,916), but trips per day fell almost as much over the same months a year earlier. **Almost all of the drop in trips is winter.** The fee's own mark is on the trips that remained: they got about 3.6 points shorter in time and 2.25 points cheaper than winter alone explains, while distance did not change. That pattern fits less congestion (same distance, less time). The estimate assumes winter would have changed taxi use the same way in both years.
 
 ![Congestion pricing impact](docs/images/dashboard_congestion.png)
 
@@ -91,7 +91,7 @@ The pipeline is a graph of three assets with declared dependencies; Dagster reso
 
 | Decision | Why |
 |---|---|
-| [Delta Lake + DuckDB, not Spark](docs/adr/0001-delta-lake-and-duckdb.md) | 22 million rows fit one machine; Delta brings schema evolution and safe overwrites |
+| [Delta Lake + DuckDB, not Spark](docs/adr/0001-delta-lake-and-duckdb.md) | 42 million rows fit one machine; Delta brings schema evolution and safe overwrites |
 | [Blocking asset checks](docs/adr/0002-quality-as-blocking-asset-checks.md) | Bad Silver never reaches the published numbers |
 | [Delta read through `deltalake`, not DuckDB's extension](docs/adr/0003-read-delta-without-the-duckdb-extension.md) | No runtime download, so the pipeline and its tests work offline |
 | [One pipeline module](docs/adr/0004-one-pipeline-module.md) | Removed the second copy of the SQL that Dagster used to run |

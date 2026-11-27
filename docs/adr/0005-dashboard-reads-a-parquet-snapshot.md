@@ -3,7 +3,7 @@
 **Status:** Accepted
 
 ## Context
-Streamlit Community Cloud cannot download 360 MB of TLC data or run the pipeline. Gold is small: four tables of at most a few dozen rows.
+Streamlit Community Cloud cannot download 700 MB of TLC data or run the pipeline. Gold is small: six tables of at most a few dozen rows.
 
 ## Decision
 `export_gold.py` writes each Gold table to `data/gold_parquet/`, which is committed. The dashboard reads those files.

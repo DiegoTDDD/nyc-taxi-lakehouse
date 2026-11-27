@@ -1,6 +1,6 @@
 # 0003. Read Delta with `deltalake` and hand Arrow datasets to DuckDB
 
-**Status:** Accepted. Replaces `INSTALL delta; LOAD delta;` with `delta_scan(...)`.
+**Status:** Accepted. Replaces `INSTALL delta; LOAD delta;` with `delta_scan(...)`. The row counts below are from the first version, six months of data; since [ADR 0007](0007-seasonal-control.md) the lakehouse holds twelve months (42.1 million Bronze rows, 36.0 million in Silver) and the reasoning still holds.
 
 ## Context
 DuckDB's `delta` extension is downloaded from extensions.duckdb.org on first use. That fails offline, behind restrictive proxies, and whenever a new DuckDB release has not yet published its extension build. The pipeline already depends on `deltalake`, which reads Delta tables natively.

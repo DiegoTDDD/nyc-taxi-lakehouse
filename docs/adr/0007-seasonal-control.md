@@ -19,7 +19,7 @@ winter, and the README said so. With only those six months the two cannot be sep
 Trips per day fell 8.8% from Oct-Dec 2024 to Jan-Mar 2025, and 8.4% over the same months a year
 earlier: the fee accounts for about 0.4 points of the 10.7% drop in trips the raw comparison
 shows. Trip duration fell 15.2% against 11.6% a year earlier (3.6 points attributable to the
-fee), fares 10.1% against 7.8% (2.2 points), distance 4.3% in both years (none).
+fee), fares 10.1% against 7.8% (2.25 points), distance 4.3% in both years (none).
 
 ## Alternatives considered
 - **Manhattan against the outer boroughs in the same months.** The fee affects trips into

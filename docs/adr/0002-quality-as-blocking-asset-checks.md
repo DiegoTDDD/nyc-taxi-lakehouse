@@ -1,12 +1,12 @@
 # 0002. Data quality as Dagster asset checks; the critical ones block the next layer
 
-**Status:** Accepted. Before this there were two non-blocking checks on Silver.
+**Status:** Accepted. Before this there were two non-blocking checks on Silver. The row counts below are from the first version, six months of data; since [ADR 0007](0007-seasonal-control.md) the lakehouse holds twelve months (42.1 million Bronze rows, 36.0 million in Silver) and the reasoning still holds.
 
 ## Context
-Silver removes about 19% of Bronze as invalid. A bug in the cleaning rules, or a change in the source files, could let bad rows reach Gold, and with them the published numbers. The checks also need to show up where the pipeline is run and watched.
+Silver removes about 19% of Bronze as invalid (14.5% over the twelve months used since ADR 0007). A bug in the cleaning rules, or a change in the source files, could let bad rows reach Gold, and with them the published numbers. The checks also need to show up where the pipeline is run and watched.
 
 ## Decision
-Ten asset checks in `definitions.py`, each attached to the asset it measures:
+Ten asset checks in `definitions.py` at first, eleven today (ADR 0007 added the last row), each attached to the asset it measures:
 
 | Layer | Check | Blocking |
 |---|---|---|
@@ -18,10 +18,11 @@ Ten asset checks in `definitions.py`, each attached to the asset it measures:
 | Silver | no nulls in the columns Gold groups or sums by | yes |
 | Silver | Silver ≤ Bronze, and at most 30% of rows removed | yes |
 | Silver | at most 1% of pickup zones unmatched in the lookup | warning |
-| Gold | trips in `gold_demand_by_hour` equal Silver's row count | no |
+| Gold | trips in `gold_demand_by_hour` equal the fee season's Silver rows | no |
 | Gold | the congestion comparison has both eras | no |
+| Gold | the estimate has all four season halves for every metric | no |
 
-A blocking check that fails stops the run before the next asset is built. The 30% limit is a setting on the `Lakehouse` resource.
+A blocking check that fails stops the run before the next asset is built. A non-blocking check that fails does not fail the `dagster` command, so the how-to-run check searches the run output and fails on any check that did not pass (it caught a stale Gold check this way). The 30% limit is a setting on the `Lakehouse` resource.
 
 ## Alternatives considered
 - **Great Expectations or Soda.** Richer rule libraries and reports, but another tool and its configuration, for rules that each fit in one SQL condition.
