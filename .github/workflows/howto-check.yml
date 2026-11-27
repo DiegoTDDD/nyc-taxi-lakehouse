@@ -1,7 +1,7 @@
 name: How-to-run check
 
 # Runs the steps of the README section "Running it locally" for real (Linux variant), with the real
-# TLC data, and checks the numbers the README quotes. It is heavy (about 360 MB of downloads and 22 million
+# TLC data, and checks the numbers the README quotes. It is heavy (about 700 MB of downloads and 42 million
 # rows), so it runs when this file changes, every month, and on demand ("Run workflow").
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ permissions:
 jobs:
   readme-steps:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +38,7 @@ jobs:
           python src/nyc_taxi_lakehouse/download_data.py
           python src/nyc_taxi_lakehouse/download_zones.py
           ls -la data/raw
-          test "$(ls data/raw/yellow_tripdata_*.parquet | wc -l)" -eq 6
+          test "$(ls data/raw/yellow_tripdata_*.parquet | wc -l)" -eq 12
           test -s data/raw/taxi_zone_lookup.csv
 
       - name: "README step 4: dagster dev starts and serves the UI on port 3000"
@@ -52,21 +52,63 @@ jobs:
           pkill -f "dagster dev" || true
           sleep 3
 
-      - name: "README step 4: materialize all assets (same as clicking Materialize all)"
-        run: dagster asset materialize --select '*' -f src/nyc_taxi_lakehouse/definitions.py
+      - name: "README step 4: materialize every month, one Dagster run each, then Gold"
+        run: |
+          months=$(python -c "import sys; sys.path.insert(0, 'src/nyc_taxi_lakehouse'); from pipeline import MONTHS; print(' '.join(MONTHS))")
+          for m in $months; do
+            echo "::group::month $m"
+            dagster asset materialize -f src/nyc_taxi_lakehouse/definitions.py --select "bronze_trips,silver_trips" --partition "$m"
+            echo "::endgroup::"
+          done
+          dagster asset materialize -f src/nyc_taxi_lakehouse/definitions.py --select gold_tables
 
-      - name: The row counts quoted in the README are right
+      - name: The row counts and the estimate quoted in the README are right
         run: |
           python - <<'PY'
-          import duckdb
-          con = duckdb.connect()
-          con.execute("INSTALL delta; LOAD delta;")
-          bronze = con.execute("select count(*) from delta_scan('data/lakehouse/bronze')").fetchone()[0]
-          silver = con.execute("select count(*) from delta_scan('data/lakehouse/silver')").fetchone()[0]
+          import sys
+          sys.path.insert(0, "src/nyc_taxi_lakehouse")
+          from deltalake import DeltaTable
+          from pipeline import LakehousePaths, count_rows
+          p = LakehousePaths()
+          bronze, silver = count_rows(p.bronze), count_rows(p.silver)
           print(f"bronze rows: {bronze:,} | silver rows: {silver:,} | removed: {(bronze - silver) / bronze:.1%}")
-          assert bronze == 22_346_537, bronze
-          assert silver == 18_165_564, silver
+          assert bronze == 42_139_882, bronze
+          assert silver == 36_024_864, silver
+          effect = DeltaTable(str(p.gold("gold_policy_effect"))).to_pandas().set_index("metric")
+          print(effect.to_string())
+          expected = {"trips_per_day": -0.36, "avg_fare": -2.25, "avg_duration_min": -3.6, "avg_distance": -0.02}
+          for metric, value in expected.items():
+              assert abs(effect.loc[metric, "effect_pp"] - value) < 0.006, (metric, effect.loc[metric, "effect_pp"])
+          impact = DeltaTable(str(p.gold("gold_congestion_impact"))).to_pandas().set_index("congestion_era")
+          assert impact.loc["before", "trips"] == 8_606_669 and impact.loc["after", "trips"] == 7_682_916
           PY
+
+      - name: Running a month again changes nothing (predicate overwrite of its partition only)
+        run: |
+          python - <<'PY' > before.txt
+          import sys
+          sys.path.insert(0, "src/nyc_taxi_lakehouse")
+          from deltalake import DeltaTable
+          from pipeline import LakehousePaths
+          p = LakehousePaths()
+          for t in (p.bronze, p.silver):
+              print(DeltaTable(str(t)).to_pandas(columns=["source_month"]).value_counts().sort_index().to_string())
+          PY
+          dagster asset materialize -f src/nyc_taxi_lakehouse/definitions.py --select "bronze_trips,silver_trips" --partition 2025-01
+          python - <<'PY' > after.txt
+          import sys
+          sys.path.insert(0, "src/nyc_taxi_lakehouse")
+          from deltalake import DeltaTable
+          from pipeline import LakehousePaths
+          p = LakehousePaths()
+          for t in (p.bronze, p.silver):
+              print(DeltaTable(str(t)).to_pandas(columns=["source_month"]).value_counts().sort_index().to_string())
+          last = DeltaTable(str(p.silver)).history(1)[0]
+          print("last silver commit:", last["operation"], last["operationParameters"].get("predicate"))
+          PY
+          cat after.txt
+          diff before.txt <(head -n -1 after.txt)
+          grep -q "2025-01" after.txt
 
       - name: "README step 5: export the Gold tables"
         run: python src/nyc_taxi_lakehouse/export_gold.py

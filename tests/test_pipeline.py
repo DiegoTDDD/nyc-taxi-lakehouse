@@ -11,9 +11,10 @@ def read(path) -> pd.DataFrame:
 
 
 def test_bronze_keeps_every_row_and_evolves_the_schema(paths):
-    assert ingest_bronze(paths) == 10
+    assert ingest_bronze(paths) == 11
     bronze = read(paths.bronze)
-    assert len(bronze) == 10  # nothing is cleaned in Bronze
+    assert len(bronze) == 11  # nothing is cleaned in Bronze
+    assert sorted(bronze["source_month"].unique()) == ["2024-12", "2025-01"]
     assert {"_ingested_at", "_source_file", "cbd_congestion_fee"} <= set(bronze.columns)
     by_file = bronze.groupby("_source_file")["cbd_congestion_fee"]
     assert by_file.apply(lambda s: s.isna().all())["yellow_tripdata_2024-12.parquet"]
@@ -49,8 +50,14 @@ def test_gold_tables_aggregate_silver(paths):
     ingest_bronze(paths)
     build_silver(paths)
     counts = build_gold(paths)
-    assert set(counts) == {"gold_congestion_impact", "gold_demand_by_hour",
-                           "gold_revenue_by_borough", "gold_top_routes"}
+    assert set(counts) == {
+        "gold_congestion_impact",
+        "gold_demand_by_hour",
+        "gold_revenue_by_borough",
+        "gold_top_routes",
+        "gold_season_comparison",
+        "gold_policy_effect",
+    }
 
     impact = read(paths.gold("gold_congestion_impact")).set_index("congestion_era")
     assert impact.loc["before", "trips"] == 2  # Manhattan pickups only
@@ -69,5 +76,7 @@ def test_gold_tables_aggregate_silver(paths):
 
     routes = read(paths.gold("gold_top_routes"))
     assert routes.iloc[0][["pickup_zone", "dropoff_zone", "trips"]].tolist() == [
-        "Midtown", "Upper East Side", 3
+        "Midtown",
+        "Upper East Side",
+        3,
     ]

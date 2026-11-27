@@ -1,14 +1,17 @@
 """Dagster definitions: the medallion pipeline as a graph of assets with data-quality checks.
 
-bronze_trips -> silver_trips -> gold_tables. The assets call pipeline.py; the
-checks measure each layer after it is written. Checks marked `blocking` stop the
-run before a bad layer feeds the next one (ADR 0002).
+bronze_trips -> silver_trips -> gold_tables. Bronze and Silver are partitioned by
+month (the twelve TLC files of the two seasons): materializing a month downloads its
+file if needed and replaces only that month's partitions (ADR 0006). Gold reads every
+Silver month. The assets call pipeline.py; the checks measure each layer after it is
+written. Checks marked `blocking` stop the run before a bad layer feeds the next one
+(ADR 0002).
 
 Run:
     dagster dev -f src/nyc_taxi_lakehouse/definitions.py
+    dagster asset materialize -f src/nyc_taxi_lakehouse/definitions.py \
+        --select bronze_trips,silver_trips --partition 2025-01
 """
-
-from __future__ import annotations
 
 import sys
 from pathlib import Path
@@ -16,26 +19,33 @@ from pathlib import Path
 from dagster import (
     AssetCheckResult,
     AssetCheckSeverity,
+    AssetExecutionContext,
     ConfigurableResource,
     Definitions,
     MaterializeResult,
+    StaticPartitionsDefinition,
     asset,
     asset_check,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from download_data import download_month  # noqa: E402
 from pipeline import (  # noqa: E402
     MAX_REMOVED_SHARE,
+    MONTHS,
     PROJECT_ROOT,
     LakehousePaths,
     build_gold,
-    build_silver,
+    build_silver_month,
     columns,
     count_rows,
     count_violations,
-    ingest_bronze,
+    ingest_bronze_month,
+    raw_file,
     scalar,
 )
+
+months = StaticPartitionsDefinition(MONTHS)
 
 
 class Lakehouse(ConfigurableResource):
@@ -57,21 +67,29 @@ def _result(bad: int, **metadata: object) -> AssetCheckResult:
 # --------------------------------------------------------------------------- assets
 
 
-@asset
-def bronze_trips(lakehouse: Lakehouse) -> MaterializeResult:
-    """Raw TLC Parquet files ingested faithfully into a Delta table."""
-    return MaterializeResult(metadata={"rows": ingest_bronze(lakehouse.paths)})
+@asset(partitions_def=months)
+def bronze_trips(context: AssetExecutionContext, lakehouse: Lakehouse) -> MaterializeResult:
+    """One month's TLC file ingested faithfully into its Bronze partition."""
+    month = context.partition_key
+    paths = lakehouse.paths
+    if not raw_file(paths, month).exists():
+        download_month(month, paths.raw_dir)
+    return MaterializeResult(metadata={"month": month, "rows": ingest_bronze_month(paths, month)})
 
 
-@asset(deps=[bronze_trips])
-def silver_trips(lakehouse: Lakehouse) -> MaterializeResult:
-    """Cleaned, validated and enriched trips with zone names and congestion era."""
-    return MaterializeResult(metadata={"rows": build_silver(lakehouse.paths)})
+@asset(partitions_def=months, deps=[bronze_trips])
+def silver_trips(context: AssetExecutionContext, lakehouse: Lakehouse) -> MaterializeResult:
+    """One month cleaned, validated and enriched with zone names, era, season and period."""
+    month = context.partition_key
+    return MaterializeResult(
+        metadata={"month": month, "rows": build_silver_month(lakehouse.paths, month)}
+    )
 
 
 @asset(deps=[silver_trips])
 def gold_tables(lakehouse: Lakehouse) -> MaterializeResult:
-    """Business-ready aggregate tables built from Silver."""
+    """Business-ready aggregate tables built from every Silver month, including the policy
+    estimate controlled for the season (ADR 0007)."""
     counts = build_gold(lakehouse.paths)
     return MaterializeResult(metadata={"gold_rows_total": sum(counts.values()), **counts})
 
@@ -89,9 +107,10 @@ def bronze_not_empty(lakehouse: Lakehouse) -> AssetCheckResult:
 
 @asset_check(asset=bronze_trips)
 def bronze_schema_evolved(lakehouse: Lakehouse) -> AssetCheckResult:
-    """When 2025 files are loaded, Bronze must carry their cbd_congestion_fee column."""
+    """When 2025 months are loaded, Bronze must carry their cbd_congestion_fee column."""
     paths = lakehouse.paths
-    has_2025 = any(paths.raw_dir.glob("yellow_tripdata_2025-*.parquet"))
+    loaded = scalar("SELECT COUNT(*) FROM b WHERE source_month >= '2025-01'", b=paths.bronze)
+    has_2025 = bool(loaded)
     has_column = "cbd_congestion_fee" in columns(paths.bronze)
     return AssetCheckResult(
         passed=has_column or not has_2025,
@@ -114,29 +133,40 @@ def silver_no_negative_fares(lakehouse: Lakehouse) -> AssetCheckResult:
 @asset_check(asset=silver_trips, blocking=True)
 def silver_valid_durations(lakehouse: Lakehouse) -> AssetCheckResult:
     """Trip durations must be within 1 minute and 24 hours."""
-    return _result(count_violations(
-        lakehouse.paths.silver, "trip_duration_min < 1 OR trip_duration_min > 1440"
-    ))
+    return _result(
+        count_violations(
+            lakehouse.paths.silver, "trip_duration_min < 1 OR trip_duration_min > 1440"
+        )
+    )
 
 
 @asset_check(asset=silver_trips, blocking=True)
 def silver_values_in_range(lakehouse: Lakehouse) -> AssetCheckResult:
     """Distance, passengers and timestamps must respect the cleaning rules."""
-    return _result(count_violations(
-        lakehouse.paths.silver,
-        "trip_distance <= 0 OR trip_distance >= 100 OR passenger_count NOT BETWEEN 1 AND 6 "
-        "OR dropoff_datetime <= pickup_datetime",
-    ))
+    return _result(
+        count_violations(
+            lakehouse.paths.silver,
+            "trip_distance <= 0 OR trip_distance >= 100 OR passenger_count NOT BETWEEN 1 AND 6 "
+            "OR dropoff_datetime <= pickup_datetime",
+        )
+    )
 
 
 @asset_check(asset=silver_trips, blocking=True)
 def silver_no_null_keys(lakehouse: Lakehouse) -> AssetCheckResult:
     """The columns every Gold table groups or sums by must never be null."""
-    keys = ["pickup_datetime", "dropoff_datetime", "fare_amount", "total_amount",
-            "pickup_hour", "congestion_era", "cbd_congestion_fee"]
-    return _result(count_violations(
-        lakehouse.paths.silver, " OR ".join(f"{k} IS NULL" for k in keys)
-    ))
+    keys = [
+        "pickup_datetime",
+        "dropoff_datetime",
+        "fare_amount",
+        "total_amount",
+        "pickup_hour",
+        "congestion_era",
+        "cbd_congestion_fee",
+    ]
+    return _result(
+        count_violations(lakehouse.paths.silver, " OR ".join(f"{k} IS NULL" for k in keys))
+    )
 
 
 @asset_check(asset=silver_trips, blocking=True)
@@ -147,8 +177,12 @@ def silver_reconciles_with_bronze(lakehouse: Lakehouse) -> AssetCheckResult:
     removed = (bronze - silver) / bronze if bronze else 0.0
     return AssetCheckResult(
         passed=silver <= bronze and removed <= lakehouse.max_removed_share,
-        metadata={"bronze_rows": bronze, "silver_rows": silver, "removed_share": round(removed, 4),
-                  "max_removed_share": lakehouse.max_removed_share},
+        metadata={
+            "bronze_rows": bronze,
+            "silver_rows": silver,
+            "removed_share": round(removed, 4),
+            "max_removed_share": lakehouse.max_removed_share,
+        },
     )
 
 
@@ -174,15 +208,32 @@ def gold_demand_reconciles_with_silver(lakehouse: Lakehouse) -> AssetCheckResult
     paths = lakehouse.paths
     gold = int(scalar("SELECT SUM(trips) FROM g", g=paths.gold("gold_demand_by_hour")))
     silver = count_rows(paths.silver)
-    return AssetCheckResult(passed=gold == silver,
-                            metadata={"gold_trips": gold, "silver_rows": silver})
+    return AssetCheckResult(
+        passed=gold == silver, metadata={"gold_trips": gold, "silver_rows": silver}
+    )
+
+
+@asset_check(asset=gold_tables)
+def gold_policy_effect_is_complete(lakehouse: Lakehouse) -> AssetCheckResult:
+    """The estimate needs all four season halves; a missing month leaves a metric empty."""
+    paths = lakehouse.paths
+    halves = scalar("SELECT COUNT(*) FROM g", g=paths.gold("gold_season_comparison"))
+    empty = scalar(
+        "SELECT COUNT(*) FROM g WHERE effect_pp IS NULL", g=paths.gold("gold_policy_effect")
+    )
+    return AssetCheckResult(
+        passed=halves == 4 and empty == 0,
+        metadata={"season_halves": halves, "metrics_without_estimate": empty},
+    )
 
 
 @asset_check(asset=gold_tables)
 def gold_congestion_impact_has_both_eras(lakehouse: Lakehouse) -> AssetCheckResult:
     """The headline comparison needs Manhattan trips before and after the fee."""
-    eras = scalar("SELECT COUNT(DISTINCT congestion_era) FROM g",
-                  g=lakehouse.paths.gold("gold_congestion_impact"))
+    eras = scalar(
+        "SELECT COUNT(DISTINCT congestion_era) FROM g",
+        g=lakehouse.paths.gold("gold_congestion_impact"),
+    )
     return AssetCheckResult(passed=eras == 2, metadata={"eras": eras})
 
 
@@ -199,6 +250,7 @@ defs = Definitions(
         silver_zones_resolved,
         gold_demand_reconciles_with_silver,
         gold_congestion_impact_has_both_eras,
+        gold_policy_effect_is_complete,
     ],
     resources={"lakehouse": Lakehouse()},
 )

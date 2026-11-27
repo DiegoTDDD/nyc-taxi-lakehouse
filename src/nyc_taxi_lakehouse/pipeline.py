@@ -25,6 +25,24 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONGESTION_PRICING_START = "2025-01-01"
 MAX_REMOVED_SHARE = 0.30  # Silver may drop at most 30% of Bronze as invalid (it drops ~19%)
 
+# Two Oct-Mar seasons, one without the congestion fee and one with it from January (ADR 0007).
+# The change from Oct-Dec to Jan-Mar in the earlier season is what winter alone does.
+CONTROL_SEASON, POLICY_SEASON = "2023-24", "2024-25"
+MONTHS = [
+    "2023-10", "2023-11", "2023-12", "2024-01", "2024-02", "2024-03",
+    "2024-10", "2024-11", "2024-12", "2025-01", "2025-02", "2025-03",
+]  # fmt: skip
+
+
+def season_of(month: str) -> tuple[str, str]:
+    """('2024-25', 'Jan-Mar') for '2025-02': the Oct-Mar season and the half it falls in."""
+    year, mm = int(month[:4]), int(month[5:7])
+    if mm >= 10:
+        return f"{year}-{str(year + 1)[2:]}", "Oct-Dec"
+    if mm <= 3:
+        return f"{year - 1}-{str(year)[2:]}", "Jan-Mar"
+    raise ValueError(f"{month} is outside the Oct-Mar seasons")
+
 
 @dataclass(frozen=True)
 class LakehousePaths:
@@ -56,6 +74,10 @@ class LakehousePaths:
         return self.gold_dir / name
 
 
+def raw_file(paths: LakehousePaths, month: str) -> Path:
+    return paths.raw_dir / f"yellow_tripdata_{month}.parquet"
+
+
 def connect(**tables: Path) -> duckdb.DuckDBPyConnection:
     """DuckDB connection with each Delta table registered as a view under the given name."""
     con = duckdb.connect()
@@ -67,38 +89,55 @@ def connect(**tables: Path) -> duckdb.DuckDBPyConnection:
 # --------------------------------------------------------------------------- Bronze
 
 
-def ingest_bronze(paths: LakehousePaths) -> int:
-    """Append every raw TLC file to the Bronze Delta table as is, plus ingestion metadata.
+def ingest_bronze_month(paths: LakehousePaths, month: str) -> int:
+    """Write one TLC file to its Bronze partition, as is, plus ingestion metadata.
 
-    The first file overwrites the table; later files are merged, so the table's
-    schema grows when the 2025 files add cbd_congestion_fee (2024 rows stay null).
+    The partition is replaced in one Delta commit (a predicate overwrite on `source_month`), so
+    running a month again gives the same table, and no other month is touched (ADR 0006). The
+    schema merges, so the 2025 files' cbd_congestion_fee joins the table and earlier months
+    stay null.
     """
-    raw_files = sorted(paths.raw_dir.glob("yellow_tripdata_*.parquet"))
-    if not raw_files:
-        raise FileNotFoundError(f"no yellow_tripdata_*.parquet in {paths.raw_dir}")
+    parquet_path = raw_file(paths, month)
+    if not parquet_path.exists():
+        raise FileNotFoundError(f"{parquet_path} not found: download it first")
     paths.bronze.parent.mkdir(parents=True, exist_ok=True)
-    total = 0
-    for index, parquet_path in enumerate(raw_files):
-        ingested_at = datetime.now(UTC)
-        con = duckdb.connect()
-        table = con.sql(
-            f"""
-            SELECT *,
-                TIMESTAMP '{ingested_at:%Y-%m-%d %H:%M:%S}' AS _ingested_at,
-                '{parquet_path.name}' AS _source_file
-            FROM '{parquet_path.as_posix()}'
-            """
-        ).to_arrow_table()
-        con.close()
-        write_deltalake(
-            str(paths.bronze),
-            table,
-            mode="overwrite" if index == 0 else "append",
-            schema_mode="overwrite" if index == 0 else "merge",
+    ingested_at = datetime.now(UTC)
+    con = duckdb.connect()
+    table = con.sql(
+        f"""
+        SELECT *,
+            TIMESTAMP '{ingested_at:%Y-%m-%d %H:%M:%S}' AS _ingested_at,
+            '{parquet_path.name}' AS _source_file,
+            '{month}' AS source_month
+        FROM '{parquet_path.as_posix()}'
+        """
+    ).to_arrow_table()
+    con.close()
+    write_deltalake(
+        str(paths.bronze),
+        table,
+        mode="overwrite",
+        predicate=f"source_month = '{month}'",
+        partition_by=["source_month"],
+        schema_mode="merge",
+    )
+    log.info("[bronze] %s: %s rows", month, f"{table.num_rows:,}")
+    return table.num_rows
+
+
+def available_months(paths: LakehousePaths) -> list[str]:
+    """Analysis months whose raw file is on disk, in order."""
+    return [m for m in MONTHS if raw_file(paths, m).exists()]
+
+
+def ingest_bronze(paths: LakehousePaths) -> int:
+    """Every downloaded month into Bronze, one partition at a time."""
+    months = available_months(paths)
+    if not months:
+        raise FileNotFoundError(
+            f"no yellow_tripdata_<month>.parquet for {MONTHS} in {paths.raw_dir}"
         )
-        log.info("[bronze] %s: %s rows", parquet_path.name, f"{table.num_rows:,}")
-        total += table.num_rows
-    return total
+    return sum(ingest_bronze_month(paths, m) for m in months)
 
 
 # --------------------------------------------------------------------------- Silver
@@ -112,6 +151,7 @@ SILVER_RULES = """
     AND passenger_count BETWEEN 1 AND 6
     AND tpep_dropoff_datetime > tpep_pickup_datetime
     AND date_diff('minute', tpep_pickup_datetime, tpep_dropoff_datetime) BETWEEN 1 AND 1440
+    AND strftime(tpep_pickup_datetime, '%Y-%m') = source_month
 """
 
 SILVER_SQL = f"""
@@ -132,9 +172,10 @@ WITH cleaned AS (
         congestion_surcharge,
         COALESCE(cbd_congestion_fee, 0) AS cbd_congestion_fee,
         _source_file,
+        source_month,
         date_diff('minute', tpep_pickup_datetime, tpep_dropoff_datetime) AS trip_duration_min
     FROM bronze
-    WHERE {SILVER_RULES}
+    WHERE source_month = $month AND {SILVER_RULES}
 )
 SELECT
     c.*,
@@ -145,6 +186,8 @@ SELECT
         WHEN c.pickup_datetime >= TIMESTAMP '{CONGESTION_PRICING_START}' THEN 'after'
         ELSE 'before'
     END                                    AS congestion_era,
+    $season                                AS season,
+    $period                                AS period,
     pu.Zone                                AS pickup_zone,
     pu.Borough                             AS pickup_borough,
     dz.Zone                                AS dropoff_zone,
@@ -155,22 +198,74 @@ LEFT JOIN zones dz ON c.dropoff_location_id = dz.LocationID
 """
 
 
-def build_silver(paths: LakehousePaths) -> int:
-    """Clean and enrich Bronze into the Silver Delta table; return its row count."""
-    con = connect(bronze=paths.bronze)
+def build_silver_month(paths: LakehousePaths, month: str) -> int:
+    """Clean and enrich one Bronze month into its Silver partition; return its row count."""
+    season, period = season_of(month)
+    con = connect(bronze_table=paths.bronze)
+    # Before any 2025 month is loaded, Bronze has no cbd_congestion_fee column yet.
+    fee = (
+        ""
+        if "cbd_congestion_fee" in columns(paths.bronze)
+        else ", CAST(NULL AS DOUBLE) AS cbd_congestion_fee"
+    )
+    con.execute(f"CREATE VIEW bronze AS SELECT *{fee} FROM bronze_table")
     con.execute(f"CREATE VIEW zones AS SELECT * FROM read_csv_auto('{paths.zones_csv.as_posix()}')")
-    table = con.sql(SILVER_SQL).to_arrow_table()
+    table = con.execute(
+        SILVER_SQL, {"month": month, "season": season, "period": period}
+    ).to_arrow_table()
     con.close()
-    write_deltalake(str(paths.silver), table, mode="overwrite", schema_mode="overwrite")
-    log.info("[silver] %s clean rows", f"{table.num_rows:,}")
+    write_deltalake(
+        str(paths.silver),
+        table,
+        mode="overwrite",
+        predicate=f"source_month = '{month}'",
+        partition_by=["source_month"],
+        schema_mode="merge",
+    )
+    log.info("[silver] %s: %s clean rows", month, f"{table.num_rows:,}")
     return table.num_rows
+
+
+def bronze_months(paths: LakehousePaths) -> list[str]:
+    return [
+        row[0]
+        for row in connect(b=paths.bronze)
+        .execute("SELECT DISTINCT source_month FROM b ORDER BY 1")
+        .fetchall()
+    ]
+
+
+def build_silver(paths: LakehousePaths) -> int:
+    """Every Bronze month into Silver, one partition at a time."""
+    return sum(build_silver_month(paths, m) for m in bronze_months(paths))
 
 
 # --------------------------------------------------------------------------- Gold
 
+# The four original tables describe the policy season (Oct 2024 - Mar 2025), as before. The two
+# season tables compare it with the season a year earlier to separate the fee from winter.
+SEASON_METRICS = """
+    COUNT(*) / COUNT(DISTINCT CAST(pickup_datetime AS DATE)) AS trips_per_day,
+    AVG(fare_amount)                                         AS avg_fare,
+    AVG(trip_duration_min)                                   AS avg_duration_min,
+    AVG(trip_distance)                                       AS avg_distance,
+    AVG(cbd_congestion_fee)                                  AS avg_congestion_fee
+"""
+POLICY_METRICS = ["trips_per_day", "avg_fare", "avg_duration_min", "avg_distance"]
+
+
+def _change(metric: str, season: str) -> str:
+    """SQL for a metric's Oct-Dec -> Jan-Mar change in one season, in percent."""
+
+    def half(period: str) -> str:
+        return f"MAX(CASE WHEN season = '{season}' AND period = '{period}' THEN {metric} END)"
+
+    return f"ROUND(100 * ({half('Jan-Mar')} / {half('Oct-Dec')} - 1), 2)"
+
+
 GOLD_QUERIES: dict[str, str] = {
-    # Congestion pricing: Manhattan pickups before vs after.
-    "gold_congestion_impact": """
+    # Congestion pricing: Manhattan pickups before vs after, policy season only.
+    "gold_congestion_impact": f"""
         SELECT
             congestion_era,
             COUNT(*)                          AS trips,
@@ -180,21 +275,22 @@ GOLD_QUERIES: dict[str, str] = {
             ROUND(AVG(trip_duration_min), 1)  AS avg_duration_min,
             ROUND(AVG(cbd_congestion_fee), 3) AS avg_congestion_fee
         FROM silver
-        WHERE pickup_borough = 'Manhattan'
+        WHERE pickup_borough = 'Manhattan' AND season = '{POLICY_SEASON}'
         GROUP BY congestion_era
         ORDER BY congestion_era
     """,
-    "gold_demand_by_hour": """
+    "gold_demand_by_hour": f"""
         SELECT
             pickup_hour,
             congestion_era,
             COUNT(*)                   AS trips,
             ROUND(AVG(fare_amount), 2) AS avg_fare
         FROM silver
+        WHERE season = '{POLICY_SEASON}'
         GROUP BY pickup_hour, congestion_era
         ORDER BY pickup_hour, congestion_era
     """,
-    "gold_revenue_by_borough": """
+    "gold_revenue_by_borough": f"""
         SELECT
             pickup_borough,
             congestion_era,
@@ -202,31 +298,64 @@ GOLD_QUERIES: dict[str, str] = {
             ROUND(SUM(total_amount), 2)  AS total_revenue,
             ROUND(AVG(total_amount), 2)  AS avg_revenue_per_trip
         FROM silver
-        WHERE pickup_borough IS NOT NULL
+        WHERE pickup_borough IS NOT NULL AND season = '{POLICY_SEASON}'
         GROUP BY pickup_borough, congestion_era
         ORDER BY total_revenue DESC
     """,
-    "gold_top_routes": """
+    "gold_top_routes": f"""
         SELECT
             pickup_zone,
             dropoff_zone,
             COUNT(*)                   AS trips,
             ROUND(AVG(fare_amount), 2) AS avg_fare
         FROM silver
-        WHERE pickup_zone IS NOT NULL AND dropoff_zone IS NOT NULL
+        WHERE pickup_zone IS NOT NULL AND dropoff_zone IS NOT NULL AND season = '{POLICY_SEASON}'
         GROUP BY pickup_zone, dropoff_zone
         ORDER BY trips DESC
         LIMIT 20
     """,
+    # Manhattan pickups in each half of each season. Trips per day, because Oct-Dec has 92 days
+    # and Jan-Mar 90 or 91.
+    "gold_season_comparison": f"""
+        SELECT season, period, COUNT(*) AS trips,
+            COUNT(DISTINCT CAST(pickup_datetime AS DATE)) AS days,
+            {SEASON_METRICS}
+        FROM silver
+        WHERE pickup_borough = 'Manhattan'
+        GROUP BY season, period
+        ORDER BY season, period DESC
+    """,
+    # The estimate (ADR 0007): how much more each metric changed from Oct-Dec to Jan-Mar in the
+    # season with the fee than in the season before it, in percentage points.
+    "gold_policy_effect": "\nUNION ALL\n".join(
+        f"""
+        SELECT
+            '{metric}' AS metric,
+            {_change(metric, POLICY_SEASON)} AS change_with_fee_pct,
+            {_change(metric, CONTROL_SEASON)} AS change_year_before_pct
+        FROM season_comparison
+        """
+        for metric in POLICY_METRICS
+    ),
 }
+
+
+POLICY_EFFECT_SQL = """
+    SELECT metric, change_with_fee_pct, change_year_before_pct,
+           ROUND(change_with_fee_pct - change_year_before_pct, 2) AS effect_pp
+    FROM ({union})
+"""
 
 
 def build_gold(paths: LakehousePaths) -> dict[str, int]:
     """Write every Gold table from Silver; return the row count of each."""
     paths.gold_dir.mkdir(parents=True, exist_ok=True)
     con = connect(silver=paths.silver)
+    con.execute(f"CREATE VIEW season_comparison AS {GOLD_QUERIES['gold_season_comparison']}")
     counts = {}
     for name, query in GOLD_QUERIES.items():
+        if name == "gold_policy_effect":
+            query = POLICY_EFFECT_SQL.format(union=query)
         table = con.sql(query).to_arrow_table()
         write_deltalake(str(paths.gold(name)), table, mode="overwrite", schema_mode="overwrite")
         counts[name] = table.num_rows

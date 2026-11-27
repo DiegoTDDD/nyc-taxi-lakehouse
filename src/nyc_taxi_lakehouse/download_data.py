@@ -1,18 +1,18 @@
-"""Download NYC Yellow Taxi Parquet files from the TLC for the target months."""
+"""Download NYC Yellow Taxi Parquet files from the TLC for the analysis months.
+
+The Dagster Bronze asset calls download_month() for a month whose file is missing.
+"""
 
 import logging
+import sys
 from pathlib import Path
 
 import requests
 
 log = logging.getLogger(__name__)
 
-# Months chosen to straddle the January 2025 congestion pricing rollout:
-# three months before (2024) and three months after (2025).
-MONTHS = [
-    "2024-10", "2024-11", "2024-12",
-    "2025-01", "2025-02", "2025-03",
-]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pipeline import MONTHS  # noqa: E402  (two Oct-Mar seasons around the January 2025 fee)
 
 BASE_URL = "https://d37ci6vzurychx.cloudfront.net/trip-data"
 
@@ -20,11 +20,16 @@ BASE_URL = "https://d37ci6vzurychx.cloudfront.net/trip-data"
 RAW_DIR = Path(__file__).resolve().parents[2] / "data" / "raw"
 
 
-def download_month(month: str) -> None:
-    """Download a single month's Yellow Taxi file, skipping if already present."""
+def download_month(month: str, raw_dir: Path = RAW_DIR) -> None:
+    """Download a single month's Yellow Taxi file, skipping if already present.
+
+    Written to a temporary name and renamed when complete, so a cut download never looks like
+    a finished file.
+    """
     filename = f"yellow_tripdata_{month}.parquet"
     url = f"{BASE_URL}/{filename}"
-    destination = RAW_DIR / filename
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    destination = raw_dir / filename
 
     if destination.exists():
         log.info(f"[skip] {filename} already downloaded")
@@ -34,9 +39,11 @@ def download_month(month: str) -> None:
     response = requests.get(url, stream=True, timeout=120)
     response.raise_for_status()
 
-    with open(destination, "wb") as file:
+    partial = destination.with_suffix(".part")
+    with open(partial, "wb") as file:
         for chunk in response.iter_content(chunk_size=1024 * 1024):
             file.write(chunk)
+    partial.replace(destination)
 
     size_mb = destination.stat().st_size / (1024 * 1024)
     log.info(f"[done] {filename} ({size_mb:.1f} MB)")
