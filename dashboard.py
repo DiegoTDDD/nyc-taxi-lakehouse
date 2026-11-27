@@ -17,14 +17,21 @@ GOLD_DIR = PROJECT_ROOT / "data" / "gold_parquet"
 st.set_page_config(page_title="NYC Taxi Lakehouse", page_icon="🚕", layout="wide")
 
 
+# Streamlit Cloud updates a running app in place on a push and keeps cached results whose
+# function code did not change; the file's modification time in the arguments makes a new
+# committed file replace the cached one.
 @st.cache_data
-def load_gold(table_name: str) -> pd.DataFrame:
+def _read_gold(table_name: str, mtime: float) -> pd.DataFrame:
     """Read a Gold Parquet table into a pandas DataFrame via DuckDB."""
     table_path = GOLD_DIR / f"{table_name}.parquet"
     con = duckdb.connect()
     df = con.execute(f"SELECT * FROM read_parquet('{table_path.as_posix()}')").df()
     con.close()
     return df
+
+
+def load_gold(table_name: str) -> pd.DataFrame:
+    return _read_gold(table_name, (GOLD_DIR / f"{table_name}.parquet").stat().st_mtime)
 
 
 st.title("🚕 NYC Yellow Taxi — Lakehouse Analytics")
