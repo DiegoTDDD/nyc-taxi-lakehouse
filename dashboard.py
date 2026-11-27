@@ -121,27 +121,42 @@ col4.metric(
     "new in 2025",
 )
 
+# One colour per era in every chart, and the same order: before, then after.
+ERA_COLORS = {"before": "#8EC5FF", "after": "#0B6FD6"}
+ERA_ORDER = {"congestion_era": ["before", "after"]}
+RAW_NOTE = (
+    "Raw comparison, Oct-Dec 2024 against Jan-Mar 2025: winter is not removed here. "
+    "The estimate above is the one that removes it."
+)
+
 # ---- Section 2: Demand by hour ----
 st.header("Demand by Hour of Day")
+st.caption(RAW_NOTE)
 demand = load_gold("gold_demand_by_hour")
 fig_demand = px.line(
     demand,
     x="pickup_hour",
     y="trips",
     color="congestion_era",
+    color_discrete_map=ERA_COLORS,
+    category_orders=ERA_ORDER,
     markers=True,
     labels={"pickup_hour": "Hour of day", "trips": "Trips", "congestion_era": "Era"},
 )
+fig_demand.update_layout(margin={"t": 20})
 st.plotly_chart(fig_demand, width="stretch")
 
 # ---- Section 3: Revenue by borough ----
 st.header("Revenue by Pickup Borough")
+st.caption(RAW_NOTE)
 revenue = load_gold("gold_revenue_by_borough")
 fig_rev = px.bar(
     revenue,
     x="pickup_borough",
     y="total_revenue",
     color="congestion_era",
+    color_discrete_map=ERA_COLORS,
+    category_orders=ERA_ORDER,
     barmode="group",
     labels={
         "pickup_borough": "Borough",
@@ -149,6 +164,7 @@ fig_rev = px.bar(
         "congestion_era": "Era",
     },
 )
+fig_rev.update_layout(margin={"t": 20})
 st.plotly_chart(fig_rev, width="stretch")
 
 # ---- Section 4: Top routes ----

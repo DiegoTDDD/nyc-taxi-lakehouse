@@ -67,17 +67,17 @@ The pipeline is a graph of three assets with declared dependencies; Dagster reso
 | Silver | positive fares and totals · durations 1 min to 24 h · values within the cleaning rules · no null keys · reconciles with Bronze (all blocking) · zone lookup coverage |
 | Gold | hourly trips add up to the fee season's Silver rows · both eras present · all four season halves present for the estimate |
 
-![Dagster asset lineage](docs/images/dagster_lineage.png)
+![Dagster asset lineage: twelve monthly partitions, all eleven checks passing on the real data](docs/images/dagster_lineage.png)
 
 ---
 
 ## Selected results
 
-**Demand by hour of day** — overlapping daily curves, with the post-fee era consistently slightly lower at peak hours.
+**Demand by hour of day** — the daily curve before and after the fee, as a raw comparison (Oct-Dec 2024 against Jan-Mar 2025, winter not removed): the after curve is lower at every busy hour, which the controlled estimate above attributes mostly to winter.
 
 ![Demand by hour](docs/images/dashboard_demand.png)
 
-**Revenue by pickup borough** — Manhattan dominates, with a visible drop after the fee.
+**Revenue by pickup borough** — Manhattan dominates; the drop after the fee is again the raw comparison, winter included.
 
 ![Revenue by borough](docs/images/dashboard_revenue.png)
 
@@ -157,7 +157,7 @@ pytest
 ## Automated checks
 
 - **Tests** (`tests.yml`) run on every push and pull request: `ruff` (type hints required in the pipeline, and no `print` there) and 12 tests. They run Bronze, Silver and Gold on hand-made trips across the 2024/2025 schema change (cleaning rules, zone join, congestion era, every Gold aggregate), check that month-by-month and all-at-once builds give the same Gold, that redoing a month replaces only its partition, and that the estimate recovers a known seasonal and policy effect. They materialize the Dagster graph partition by partition with all eleven checks; one test plants a negative fare and verifies that the blocking check stops the run before Gold is written.
-- **How-to-run check** (`howto-check.yml`) runs the README steps on the real data every month: it downloads 700 MB, materializes the twelve months one Dagster run each and then Gold, runs one month again and requires the same row counts, verifies the counts and the estimate quoted above, and compares the exported Gold tables with the committed ones.
+- **How-to-run check** (`howto-check.yml`) runs the README steps on the real data every month: it downloads 700 MB, materializes the twelve months one Dagster run each and then Gold, fails if any of the eleven checks does not pass, runs one month again and requires the same row counts, verifies the counts and the estimate quoted above, and compares the exported Gold tables with the committed ones.
 - **Windows check** (`windows-check.yml`) installs and smoke-tests the project on Windows.
 - **Security audit** (`security-audit.yml`) audits every `requirements*.txt` with `pip-audit` whenever dependencies change and every Monday. It fails only when a vulnerable package has a fixed version available.
 - **App health** (`app-health.yml`) opens the [live app](https://nyc-taxi-lakehouse.streamlit.app) in a real browser after each push and once a day (waking it if it was asleep) and fails if the app shows an error.

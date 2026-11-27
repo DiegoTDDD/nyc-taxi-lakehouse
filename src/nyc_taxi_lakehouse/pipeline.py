@@ -12,6 +12,8 @@ datasets, so DuckDB does not need to download its `delta` extension at run time
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -78,9 +80,23 @@ def raw_file(paths: LakehousePaths, month: str) -> Path:
     return paths.raw_dir / f"yellow_tripdata_{month}.parquet"
 
 
+# DuckDB takes 80% of RAM by default. Gold aggregates 36 million Silver rows next to Dagster and
+# other processes, so DuckDB is capped and spills to disk past the cap. Override with
+# DUCKDB_MEMORY_LIMIT (for example "8GB").
+DUCKDB_MEMORY_LIMIT = os.environ.get("DUCKDB_MEMORY_LIMIT", "2GB")
+
+
+def duckdb_connection() -> duckdb.DuckDBPyConnection:
+    """A DuckDB connection with a memory cap and a spill directory."""
+    con = duckdb.connect()
+    con.execute(f"SET memory_limit = '{DUCKDB_MEMORY_LIMIT}'")
+    con.execute(f"SET temp_directory = '{tempfile.gettempdir()}/duckdb_spill'")
+    return con
+
+
 def connect(**tables: Path) -> duckdb.DuckDBPyConnection:
     """DuckDB connection with each Delta table registered as a view under the given name."""
-    con = duckdb.connect()
+    con = duckdb_connection()
     for name, path in tables.items():
         con.register(name, DeltaTable(str(path)).to_pyarrow_dataset())
     return con
@@ -102,7 +118,7 @@ def ingest_bronze_month(paths: LakehousePaths, month: str) -> int:
         raise FileNotFoundError(f"{parquet_path} not found: download it first")
     paths.bronze.parent.mkdir(parents=True, exist_ok=True)
     ingested_at = datetime.now(UTC)
-    con = duckdb.connect()
+    con = duckdb_connection()
     table = con.sql(
         f"""
         SELECT *,
@@ -351,7 +367,9 @@ def build_gold(paths: LakehousePaths) -> dict[str, int]:
     """Write every Gold table from Silver; return the row count of each."""
     paths.gold_dir.mkdir(parents=True, exist_ok=True)
     con = connect(silver=paths.silver)
-    con.execute(f"CREATE VIEW season_comparison AS {GOLD_QUERIES['gold_season_comparison']}")
+    # A table, not a view: the estimate reads it once per metric, and a view would scan all of
+    # Silver four times at once (that ran an 8 GB machine out of memory).
+    con.execute(f"CREATE TEMP TABLE season_comparison AS {GOLD_QUERIES['gold_season_comparison']}")
     counts = {}
     for name, query in GOLD_QUERIES.items():
         if name == "gold_policy_effect":

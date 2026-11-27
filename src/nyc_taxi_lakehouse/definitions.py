@@ -33,6 +33,7 @@ from download_data import download_month  # noqa: E402
 from pipeline import (  # noqa: E402
     MAX_REMOVED_SHARE,
     MONTHS,
+    POLICY_SEASON,
     PROJECT_ROOT,
     LakehousePaths,
     build_gold,
@@ -204,12 +205,17 @@ def silver_zones_resolved(lakehouse: Lakehouse) -> AssetCheckResult:
 
 @asset_check(asset=gold_tables)
 def gold_demand_reconciles_with_silver(lakehouse: Lakehouse) -> AssetCheckResult:
-    """Trips in gold_demand_by_hour must add up to exactly the Silver row count."""
+    """Trips in gold_demand_by_hour must add up to the policy season's Silver rows.
+
+    The hourly table covers the policy season only (Oct 2024 - Mar 2025); Silver also holds the
+    control season, so the reconciliation is against that season's rows.
+    """
     paths = lakehouse.paths
     gold = int(scalar("SELECT SUM(trips) FROM g", g=paths.gold("gold_demand_by_hour")))
-    silver = count_rows(paths.silver)
+    silver = count_violations(paths.silver, f"season = '{POLICY_SEASON}'")
     return AssetCheckResult(
-        passed=gold == silver, metadata={"gold_trips": gold, "silver_rows": silver}
+        passed=gold == silver,
+        metadata={"gold_trips": gold, "policy_season_silver_rows": silver},
     )
 
 

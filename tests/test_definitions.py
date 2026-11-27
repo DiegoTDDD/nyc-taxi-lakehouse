@@ -70,7 +70,12 @@ def test_materialize_all_runs_every_check(paths):
 def test_both_seasons_give_a_complete_estimate(season_paths):
     result = run_all(season_paths, months=("2023-12", "2024-01", "2024-12", "2025-01"))
     assert result.success
-    assert check_results(result)["gold_policy_effect_is_complete"] is True
+    checks = check_results(result)
+    assert checks["gold_policy_effect_is_complete"] is True
+    # With two seasons in Silver, Gold still reconciles with the policy season's rows.
+    assert checks["gold_demand_reconciles_with_silver"] is True
+    failed = {name for name, passed in checks.items() if not passed}
+    assert failed <= {"silver_zones_resolved"}, failed
 
 
 def test_blocking_check_stops_bad_silver_reaching_gold(paths, monkeypatch):
