@@ -160,7 +160,7 @@ pytest
 - **How-to-run check** (`howto-check.yml`) runs the README steps on the real data every month: it downloads 700 MB, materializes the twelve months one Dagster run each and then Gold, fails if any of the eleven checks does not pass, runs one month again and requires the same row counts, verifies the counts and the estimate quoted above, and compares the exported Gold tables with the committed ones.
 - **Windows check** (`windows-check.yml`) installs and smoke-tests the project on Windows.
 - **Security audit** (`security-audit.yml`) audits every `requirements*.txt` with `pip-audit` whenever dependencies change and every Monday. It fails only when a vulnerable package has a fixed version available.
-- **App health** (`app-health.yml`) opens the [live app](https://nyc-taxi-lakehouse.streamlit.app) in a real browser after each push and every 4 hours (waking it if it was asleep, so a visitor never meets the sleep screen Streamlit shows after 12 hours without a visit) and fails if the app shows an error.
+- **App health** (`app-health.yml`) opens the [live app](https://nyc-taxi-lakehouse.streamlit.app) in a real browser after each push and every hour (waking it if it was asleep, so a visitor never meets the sleep screen Streamlit shows after 12 hours without a visit) and fails if the app shows an error.
 
 ## Project layout
 
