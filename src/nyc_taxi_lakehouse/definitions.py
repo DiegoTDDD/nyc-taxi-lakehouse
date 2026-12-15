@@ -211,7 +211,7 @@ def gold_demand_reconciles_with_silver(lakehouse: Lakehouse) -> AssetCheckResult
     control season, so the reconciliation is against that season's rows.
     """
     paths = lakehouse.paths
-    gold = int(scalar("SELECT SUM(trips) FROM g", g=paths.gold("gold_demand_by_hour")))
+    gold = int(scalar("SELECT SUM(trips) FROM g", g=paths.gold("gold_demand_by_hour")) or 0)
     silver = count_violations(paths.silver, f"season = '{POLICY_SEASON}'")
     return AssetCheckResult(
         passed=gold == silver,

@@ -230,6 +230,8 @@ def build_silver_month(paths: LakehousePaths, month: str) -> int:
         SILVER_SQL, {"month": month, "season": season, "period": period}
     ).to_arrow_table()
     con.close()
+    if table is None:  # DuckDB returns no table only when the statement produced no result set
+        raise RuntimeError(f"Silver query for {month} returned no result set")
     write_deltalake(
         str(paths.silver),
         table,
@@ -388,18 +390,18 @@ def build_gold(paths: LakehousePaths) -> dict[str, int]:
 def scalar(sql: str, **tables: Path) -> float | int | None:
     """Run a one-value query over the named Delta tables."""
     con = connect(**tables)
-    value = con.execute(sql).fetchone()[0]
+    value = con.execute(sql).fetchall()[0][0]
     con.close()
     return value
 
 
 def count_rows(path: Path) -> int:
-    return int(scalar("SELECT COUNT(*) FROM t", t=path))
+    return int(scalar("SELECT COUNT(*) FROM t", t=path) or 0)
 
 
 def count_violations(path: Path, condition: str) -> int:
     """Rows of the Delta table at `path` that match `condition` (rows that should not exist)."""
-    return int(scalar(f"SELECT COUNT(*) FROM t WHERE {condition}", t=path))
+    return int(scalar(f"SELECT COUNT(*) FROM t WHERE {condition}", t=path) or 0)
 
 
 def columns(path: Path) -> list[str]:

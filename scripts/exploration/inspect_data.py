@@ -18,7 +18,7 @@ for filename in files_to_inspect:
     print("=" * 70)
 
     # Row count
-    count = con.execute(f"SELECT COUNT(*) FROM '{path}'").fetchone()[0]
+    count = con.execute(f"SELECT COUNT(*) FROM '{path}'").fetchall()[0][0]
     print(f"Rows: {count:,}")
 
     # Column names and types

@@ -13,6 +13,15 @@ testpaths = ["tests"]
 addopts = "-ra -p no:logging"
 filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
 
+[tool.mypy]
+python_version = "3.11"
+files = ["dashboard.py", "scripts", "src"]
+explicit_package_bases = true
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
