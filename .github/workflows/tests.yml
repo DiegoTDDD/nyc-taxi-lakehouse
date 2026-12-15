@@ -34,4 +34,4 @@ jobs:
         run: mypy
 
       - name: Run the tests
-        run: pytest
+        run: pytest --cov --cov-report=term
