@@ -15,6 +15,7 @@ Run:
 
 import sys
 from pathlib import Path
+from typing import Any
 
 from dagster import (
     AssetCheckResult,
@@ -61,7 +62,7 @@ class Lakehouse(ConfigurableResource):
         return LakehousePaths(Path(self.data_dir))
 
 
-def _result(bad: int, **metadata: object) -> AssetCheckResult:
+def _result(bad: int, **metadata: Any) -> AssetCheckResult:
     return AssetCheckResult(passed=bad == 0, metadata={"bad_rows": bad, **metadata})
 
 
