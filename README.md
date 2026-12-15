@@ -1,4 +1,4 @@
-# 🚕 NYC Yellow Taxi — Medallion Lakehouse
+# NYC Yellow Taxi — Medallion Lakehouse
 
 [![Tests](https://github.com/DiegoTDDD/nyc-taxi-lakehouse/actions/workflows/tests.yml/badge.svg)](https://github.com/DiegoTDDD/nyc-taxi-lakehouse/actions/workflows/tests.yml)
 [![How-to-run check](https://github.com/DiegoTDDD/nyc-taxi-lakehouse/actions/workflows/howto-check.yml/badge.svg)](https://github.com/DiegoTDDD/nyc-taxi-lakehouse/actions/workflows/howto-check.yml)
