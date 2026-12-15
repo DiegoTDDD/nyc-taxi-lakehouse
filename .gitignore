@@ -22,4 +22,4 @@ tmp*/
 # OS / editor noise
 .DS_Store
 .vscode/
-*.log
+*.log.coverage
