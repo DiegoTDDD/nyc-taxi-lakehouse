@@ -14,7 +14,7 @@ import streamlit as st
 PROJECT_ROOT = Path(__file__).resolve().parent
 GOLD_DIR = PROJECT_ROOT / "data" / "gold_parquet"
 
-st.set_page_config(page_title="NYC Taxi Lakehouse", page_icon="🚕", layout="wide")
+st.set_page_config(page_title="NYC Taxi Lakehouse", layout="wide")
 
 
 # Streamlit Cloud updates a running app in place on a push and keeps cached results whose
@@ -34,7 +34,7 @@ def load_gold(table_name: str) -> pd.DataFrame:
     return _read_gold(table_name, (GOLD_DIR / f"{table_name}.parquet").stat().st_mtime)
 
 
-st.title("🚕 NYC Yellow Taxi — Lakehouse Analytics")
+st.title("NYC Yellow Taxi — Lakehouse Analytics")
 st.caption(
     "A medallion-architecture lakehouse (Bronze → Silver → Gold) over 42M trips in two "
     "Oct-Mar seasons, built with Delta Lake, DuckDB and Dagster. Headline: the impact of NYC's "
